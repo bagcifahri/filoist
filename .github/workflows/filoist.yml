@@ -1,6 +1,6 @@
 # Filoist: günlük tarama ve iPhone sürümünün yayını (https://bagcifahri.github.io/filoist/)
 #
-# - Her gece 01:00'de (İstanbul) kaynaklar taranır; değişiklik varsa veri kaydedilir ve site yeniden yayınlanır.
+# - Her gece 00:19'da (İstanbul) kaynaklar taranır; değişiklik varsa veri kaydedilir ve site yeniden yayınlanır.
 #   Son 6 saatte başarılı bir tarama yapıldıysa (ör. elle) o geceki tarama atlanır (kontrol işi).
 # - Tarama iki parçadır:
 #   1. oho: ÖHO sitesi (emreunel159.com) GitHub'ın kendi sunucusunda okunur ve veri/oho.json depoya kaydedilir.
@@ -22,9 +22,10 @@ name: Filoist
 
 on:
   schedule:
-    # 22:00 UTC = 01:00 İstanbul: ÖHO sitesinin en sakin saati. Tarama ~20-30 dk sürer.
-    # (GitHub yoğunlukta başlangıcı birkaç dakika geciktirebilir)
-    - cron: '0 22 * * *'
+    # 21:19 UTC = 00:19 İstanbul (1.12.2026, kullanıcı isteği). Saat başı GitHub'ın en yoğun anı; orada zamanlanmış
+    # işler saatlerce gecikti, 1 Aralık'ta hiç başlamadı. Bu yüzden saat başı olmayan bir dakika seçildi.
+    # Tarama ~20-30 dk sürer.
+    - cron: '19 21 * * *'
   workflow_dispatch:
   push:
     branches: [main]
