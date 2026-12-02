@@ -1,7 +1,9 @@
 # Filoist: günlük tarama ve iPhone sürümünün yayını (https://bagcifahri.github.io/filoist/)
 #
 # - Her gece 00:19'da (İstanbul) kaynaklar taranır; değişiklik varsa veri kaydedilir ve site yeniden yayınlanır.
-#   Son 6 saatte başarılı bir tarama yapıldıysa (ör. elle) o geceki tarama atlanır (kontrol işi).
+#   Taramayı Filoist sunucusundaki Windows görevi başlatır (workflow_dispatch, gece=true; sunucu/tetik_kur.ps1).
+#   GitHub'ın kendi zamanlaması yalnız yedektir: 30.11 ve 1.12.2026 gecelerinde hiç başlatmadı.
+#   O takvim gününde (İstanbul) başarılı bir tarama zaten yapıldıysa gece taraması atlanır (kontrol işi).
 # - Tarama iki parçadır:
 #   1. oho: ÖHO sitesi (emreunel159.com) GitHub'ın kendi sunucusunda okunur ve veri/oho.json depoya kaydedilir.
 #      Site sahibi Emre GitHub engelini kaldırdı (21.11.2026) ve sayfalar arasında 1-2 sn ara istedi; sayfa başına
@@ -22,11 +24,16 @@ name: Filoist
 
 on:
   schedule:
-    # 21:19 UTC = 00:19 İstanbul (1.12.2026, kullanıcı isteği). Saat başı GitHub'ın en yoğun anı; orada zamanlanmış
-    # işler saatlerce gecikti, 1 Aralık'ta hiç başlamadı. Bu yüzden saat başı olmayan bir dakika seçildi.
-    # Tarama ~20-30 dk sürer.
-    - cron: '19 21 * * *'
+    # Yedek: 00:47 UTC = 03:47 İstanbul. Asıl tarama 00:19'da sunucudan başlar (~20-30 dk sürer); o başarılıysa bu
+    # yedek atlanır. GitHub zamanlanmış işleri saatlerce geciktirebiliyor ya da hiç başlatmayabiliyor; saat başı
+    # en yoğun an olduğu için saat başı olmayan bir dakika seçildi.
+    - cron: '47 0 * * *'
   workflow_dispatch:
+    inputs:
+      gece:
+        description: 'Gece taraması (sunucudaki görev başlatır; bugün tarama yapıldıysa atlanır)'
+        type: boolean
+        default: false
   push:
     branches: [main]
 
@@ -42,9 +49,10 @@ concurrency:
 
 jobs:
   kontrol:
-    # Gece taraması, son 6 saatte başarılı bir tarama (ör. elle başlatılan) yapıldıysa atlanır:
-    # Emre'nin sitesi aynı gece ikinci kez boşuna okunmasın. Elle başlatılan tarama hiç atlanmaz.
-    if: github.event_name == 'schedule'
+    # Gece taraması (sunucunun başlattığı ya da GitHub'ın yedek zamanlaması), aynı takvim gününde (İstanbul) başarılı
+    # bir tarama yapıldıysa atlanır: Emre'nin sitesi aynı gece ikinci kez boşuna okunmasın.
+    # "Run workflow" düğmesiyle elle başlatılan tarama (gece işaretsiz) hiç atlanmaz.
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.gece)
     runs-on: ubuntu-latest
     outputs:
       atla: ${{ steps.bak.outputs.atla }}
@@ -58,16 +66,18 @@ jobs:
         shell: python
         run: |
           import datetime, json, os
-          simdi = datetime.datetime.now(datetime.timezone.utc)
-          def yas(yol, alan):
+          ist = datetime.timezone(datetime.timedelta(hours=3))  # İstanbul (yaz saati yok); guncelle.py ile aynı
+          bugun = datetime.datetime.now(ist).date()
+          def gun(yol, alan):
               try:
-                  return simdi - datetime.datetime.fromisoformat(json.load(open(yol, encoding='utf-8'))[alan])
+                  return datetime.datetime.fromisoformat(json.load(open(yol, encoding='utf-8'))[alan]).astimezone(ist).date()
               except Exception:
-                  return datetime.timedelta(days=999)
-          # İkisi de taze olmalı: ÖHO listesi ve tüm kaynakların birleştirildiği son başarılı tarama
-          y = max(yas('veri/oho.json', 'tarih'), yas('veri/durum.json', 'sonKontrol'))
-          atla = y < datetime.timedelta(hours=6)
-          print(f'Son başarılı tarama {y} önce → ' + ('atlanıyor' if atla else 'tarama yapılacak'))
+                  return None
+          # İkisi de bugün olmalı: ÖHO listesi ve tüm kaynakların birleştirildiği son başarılı tarama
+          oho, tum = gun('veri/oho.json', 'tarih'), gun('veri/durum.json', 'sonKontrol')
+          atla = oho == bugun and tum == bugun
+          print(f'Bugün {bugun}; son ÖHO listesi {oho}, son başarılı tarama {tum} → '
+                + ('atlanıyor' if atla else 'tarama yapılacak'))
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
               f.write(f'atla={"true" if atla else "false"}\n')
 
