@@ -46,6 +46,8 @@ BASLIKLAR = {
 # bağlantılarıyla açılıyor (?kod=all&kapikod_search=&seg=oho&page=2).
 # 26.11.2026: Emre sitenin adresini emreunel159.com olarak değiştirdi ve güvenlik anahtarını tamamen kaldırdığını bildirdi;
 # okuyucu sayfaları yalnız sitenin düz bağlantılarıyla ister.
+# 18.12.2026: Emre tasarımı tamamen değiştirdi (19.12'de rapor konusuna yazdı). Adresler ve sayfa başına 9 araç aynı;
+# kartlar artık <article class="card">, bilgiler <dt>Ad</dt><dd>değer</dd>, hatların tam listesi data-hats özniteliğinde.
 OHO_SITE = 'https://emreunel159.com/'
 OHO_ALAN = OHO_SITE.split('//')[1].strip('/')  # raporda ve ekranda görünen site adresi
 # ÖHO sitesine kendimizi açıkça tanıtırız: Emre kayıtlarında isteklerin Filoist'ten geldiğini görür
@@ -91,8 +93,8 @@ def indir(adres, veri=None, basliklar=None, deneme_sayisi=3, sure=120):
 
 
 def _alan(kart, ad):
-    """Karttaki '<b>Ad:</b> değer' satırının düz metni."""
-    m = re.search(rf'<b>{ad}:</b>(.*?)</p>', kart, re.S)
+    """Karttaki '<dt>Ad</dt><dd>değer</dd>' satırının düz metni."""
+    m = re.search(rf'<dt>\s*{ad}\s*</dt>\s*<dd>(.*?)</dd>', kart, re.S)
     return ' '.join(metin(m.group(1)).split()) if m else ''
 
 
@@ -100,19 +102,37 @@ def oho_karti(kart):
     m = re.search(r'aracdetails\.php\?kod=([^"&]+)"', kart)
     if not m:
         return None
-    # Plaka satırı: "34 HO 1000 (ex. 34 NKR 840)"; satır kapanış etiketi olmadan bitebiliyor
-    p = re.search(r'<b>Plaka:</b>([^<]*)', kart)
-    plaka = ' '.join(H.unescape(p.group(1)).split()) if p else ''
-    ex = re.search(r'\(\s*ex\.?\s*([^)]*)\)', plaka, re.I)
-    if ex:
-        plaka = plaka[:ex.start()].strip()
-    # Hatların tam listesi düğmenin data-hatlar özniteliğinde. Düğme yoksa satırın düz metni okunur:
-    # hatlar " - " ile ayrılır, "Yandığı için Çalışmıyor" gibi açıklamalar bağlantısız düz metin olarak yazılır
-    d = re.search(r'data-hatlar="([^"]*)"', kart)
-    hatlar = json.loads(H.unescape(d.group(1))) if d else re.split(r'\s+-\s+', _alan(kart, r'Hat\(lar\)'))
-    return {'KapiKodu': H.unescape(m.group(1)).strip(), 'Plaka': plaka, 'exPlaka': ex.group(1).strip() if ex else '',
-            'MarkaAdi': _alan(kart, 'Marka'), 'ModelAdi': _alan(kart, 'Model'), 'Yil': _alan(kart, 'Yıl'),
+    # Plakalar: önce güncel plaka, varsa "plate-old" içinde eski plaka; ikisi de <strong> içinde yazılı
+    yeni, _, eski = kart.partition('class="plate-old"')
+    plaka, ex = (re.search(r'class="plate">.*?<strong>(.*?)</strong>', k, re.S) for k in (yeni, eski))
+    plaka, ex = (' '.join(metin(x.group(1)).split()) if x else '' for x in (plaka, ex))
+    # Hatların tam listesi "tümünü göster" düğmesinin data-hats özniteliğinde. Düğme yoksa (tek hat) etiketler okunur;
+    # "Yandığı için Çalışmıyor" gibi açıklamalar da aynı yerde, bağlantısız bir etikettir
+    d = re.search(r'data-hats="([^"]*)"', kart)
+    hatlar = (json.loads(H.unescape(d.group(1))) if d else
+              [metin(h) for _, h in re.findall(r'<(a|span)\b[^>]*class="hat-chip"[^>]*>(.*?)</\1>', kart, re.S)])
+    return {'KapiKodu': H.unescape(m.group(1)).strip(), 'Plaka': plaka, 'exPlaka': ex,
+            'MarkaAdi': _alan(kart, 'Marka'), 'ModelAdi': _alan(kart, 'Model'), 'Yil': _alan(kart, 'Model yılı'),
             'BolgeAdi': ' - '.join(h.strip() for h in hatlar if h and h.strip()), 'IsletmeAdi': _alan(kart, 'Operatör')}
+
+
+def oho_sayfasi(sayfa):
+    """Sayfadaki araç kartlarının listesi."""
+    kartlar = (k.split('</article>')[0] for k in re.split(r'<article class="card[^"]*">', sayfa)[1:])
+    return [a for a in map(oho_karti, kartlar) if a]
+
+
+# Her araçta dolu olması beklenen alanlar ve uyarıdaki adları (eski plaka her araçta bulunmaz)
+OHO_ALANLAR = {'Plaka': 'plaka', 'MarkaAdi': 'marka', 'ModelAdi': 'model', 'Yil': 'model yılı',
+               'IsletmeAdi': 'operatör', 'BolgeAdi': 'hatlar'}
+
+
+def oho_alan_denetimi(araclar, sinir):
+    """Site tasarımı değişip bir alan okunamaz olursa boş bilgi eski verinin üstüne yazılmasın: alanın boş olduğu
+    araçların oranı sınırı aşarsa durulur."""
+    bos = [ad for alan, ad in OHO_ALANLAR.items() if sum(not a[alan] for a in araclar) > len(araclar) * sinir]
+    if bos:
+        raise RuntimeError(f'ÖHO sitesinde şu bilgiler okunamadı: {", ".join(bos)} (site yapısı değişmiş olabilir)')
 
 
 class HizSiniri(RuntimeError):
@@ -210,11 +230,13 @@ def oho_indir(istatistik=None):
             oho_bekle()
             ilk = oturum.sayfa(bolum, 1)
             sayfalar += 1
-            sayfa_sayisi = re.search(r'Sayfa\s*\d+\s*/\s*(\d+)', ilk)
-            toplam = re.search(r'Araçlar\s*\((\d+)\)', ilk)
-            if not sayfa_sayisi or not toplam:
+            sayfa_sayisi = re.search(r'aria-label="Sayfa \d+, toplam ([\d.]+) sayfa"', ilk)
+            toplam = re.search(r'Araçlar\s*<small>\(([\d.]+)\)</small>', ilk)
+            ilk_araclar = oho_sayfasi(ilk)
+            if not sayfa_sayisi or not toplam or not ilk_araclar:
                 raise RuntimeError(f'ÖHO sitesinin "{bolum}" bölümünde araç listesi bulunamadı (site yapısı değişmiş olabilir)')
-            son = int(sayfa_sayisi.group(1))
+            oho_alan_denetimi(ilk_araclar, 0.5)  # yüzlerce sayfa okunmadan, daha ilk sayfada anlaşılsın
+            son = int(sayfa_sayisi.group(1).replace('.', ''))  # sayılar "2.139" biçiminde yazılıyor
             planlanan += son
             # Site beklenenden çok sayfa bildiriyorsa (16.11.2026'da bölüm ayrımını yok sayıp İETT araçlarını da
             # listelemişti) hiç başlanmaz: yüzlerce sayfa okunup sonra tavanda durulmasın
@@ -222,10 +244,8 @@ def oho_indir(istatistik=None):
                 raise RuntimeError(f'ÖHO sitesi beklenenden çok sayfa bildiriyor ({planlanan}); site yapısı değişmiş olabilir, okunmadı')
             bolumde = {}
             def oku(sayfa):
-                for kart in re.split(r'<div class="card">', sayfa)[1:]:
-                    arac = oho_karti(kart)
-                    if arac:
-                        bolumde.setdefault(arac['KapiKodu'], arac)  # okuma sırasında kayma olursa aynı araç bir kez sayılır
+                for arac in oho_sayfasi(sayfa):
+                    bolumde.setdefault(arac['KapiKodu'], arac)  # okuma sırasında kayma olursa aynı araç bir kez sayılır
 
             oku(ilk)
             for no in range(2, son + 1):
@@ -251,7 +271,7 @@ def oho_indir(istatistik=None):
                     raise RuntimeError(f'ÖHO sayfaları okunamıyor: "{bolum}" bölümünde {no}. sayfa yeni araç getirmedi')
                 if no % 50 == 0:
                     print(f'  {bolum}: {no} / {son} sayfa')
-            beklenen = int(toplam.group(1))
+            beklenen = int(toplam.group(1).replace('.', ''))
             # Okuma sırasında araç eklenip çıkabilir; küçük fark normal, büyük fark eksik okuma demektir
             if len(bolumde) < beklenen * 0.99:
                 raise RuntimeError(f'ÖHO listesi eksik okundu ("{bolum}"): {len(bolumde)} / {beklenen} araç')
@@ -259,6 +279,9 @@ def oho_indir(istatistik=None):
     finally:
         if istatistik is not None:
             istatistik.update(sayfa=sayfalar, istek=oturum.istek)
+    oho_alan_denetimi(araclar.values(), 0.05)
+    if not any(a['exPlaka'] for a in araclar.values()):
+        raise RuntimeError('ÖHO sitesinde eski plakalar okunamadı (site yapısı değişmiş olabilir)')
     # Güvence: ÖHO kapı numaralarında tire var (A-001), İETT'de yok (M4510)
     return [a for a in araclar.values() if '-' in a['KapiKodu']]
 
